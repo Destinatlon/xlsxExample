@@ -17,6 +17,7 @@ import { BulkUpdateJob } from './models/bulk-update-job.model';
 import { BulkUpdateRow } from './models/bulk-update-row.model';
 import {
   BULK_UPDATE_ROW_TOPIC,
+  BulkUpdateMode,
   BulkUpdateRowMessage,
   JobStatus,
   KAFKA_CLIENT,
@@ -57,11 +58,15 @@ export class BulkUpdatesService {
    *    request stays fast and the work is processed by consumers that can scale and
    *    retry independently of the web tier.
    */
-  async createJob(file: Express.Multer.File): Promise<BulkUpdateJob> {
+  async createJob(
+    file: Express.Multer.File,
+    mode: BulkUpdateMode = BulkUpdateMode.UPDATE,
+  ): Promise<BulkUpdateJob> {
     const parsedRows = this.parseWorkbook(file);
 
     const job = await this.jobModel.create({
       status: JobStatus.PROCESSING,
+      mode,
       totalRows: parsedRows.length,
       successRows: 0,
       failedRows: 0,
@@ -101,6 +106,7 @@ export class BulkUpdatesService {
         jobId: job.id,
         rowId: row.id,
         rowNumber,
+        mode,
         sku: dto.sku,
         name: dto.name,
         price: dto.price,

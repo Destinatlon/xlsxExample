@@ -47,13 +47,16 @@ export class BulkUpdatesConsumer {
     }
 
     try {
-      await this.productsService.updateBySku({
-        sku,
-        name: message.name,
-        price: message.price,
-        quantity: message.quantity,
-        unit: message.unit,
-      });
+      await this.productsService.applyBySku(
+        {
+          sku,
+          name: message.name,
+          price: message.price,
+          quantity: message.quantity,
+          unit: message.unit,
+        },
+        message.mode,
+      );
       await this.bulkUpdatesService.markRowSuccess(rowId);
     } catch (error) {
       // One bad row must never break the file. We catch, record a meaningful

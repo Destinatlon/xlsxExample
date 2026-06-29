@@ -53,11 +53,16 @@ and make the worker idempotent.**
    count. The job's aggregate counts are *recomputed* from the rows table rather
    than incremented, which is idempotent for the same reason.
 
-5. **Product update in a transaction.** `ProductsService.updateBySku` wraps the
-   lookup + write in `sequelize.transaction(...)` with a row lock, and throws
-   `NotFoundException` if the SKU doesn't exist (this feature updates existing
-   products, it never creates them). The consumer turns that into a per-row
-   `FAILED`.
+5. **Product write in a transaction.** `ProductsService.applyBySku` wraps the
+   lookup + write in `sequelize.transaction(...)` with a row lock. Behaviour on
+   an unknown SKU depends on the per-upload **mode**:
+   - `update` (default): throws `NotFoundException`, which the consumer records
+     as a per-row `FAILED` — this run only touches products that already exist.
+   - `upsert`: creates the product instead, so a file can seed new SKUs.
+
+   Because messages are keyed by SKU, all rows for one new SKU land on the same
+   partition and process in order, so an upsert's create-then-update sequence
+   can't race with itself.
 
 ## Spreadsheet format
 
@@ -82,17 +87,21 @@ crash-loop on connection-refused. Tables are auto-created on boot.
 Then:
 
 ```bash
-# Upload a file
+# Upload a file (update-only: unknown SKUs fail)
 curl -F "file=@products.xlsx" http://localhost:3000/products/bulk-update
-# → { "jobId": "…", "status": "PROCESSING", "totalRows": 25 }
+# → { "jobId": "…", "status": "PROCESSING", "mode": "UPDATE", "totalRows": 25 }
+
+# Upload in upsert mode (unknown SKUs are created instead of failing)
+curl -F "file=@products.xlsx" "http://localhost:3000/products/bulk-update?mode=upsert"
 
 # Poll status
 curl http://localhost:3000/products/bulk-update/<jobId>
-# → { "jobId":"…","status":"COMPLETED_WITH_ERRORS","totalRows":25,"successRows":23,"failedRows":2 }
+# → { "jobId":"…","status":"COMPLETED_WITH_ERRORS","mode":"UPDATE","totalRows":25,"successRows":23,"failedRows":2 }
 ```
 
-> Note: this sample updates existing products, so seed a few `Product` rows
-> (matching the SKUs in your file) before uploading.
+> Note: in the default `update` mode this sample only touches existing products,
+> so seed a few `Product` rows (matching the SKUs in your file) before uploading
+> — or use `?mode=upsert` to let the file create them.
 
 ### Local dev (without Docker)
 

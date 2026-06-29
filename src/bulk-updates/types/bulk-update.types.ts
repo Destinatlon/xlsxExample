@@ -16,6 +16,13 @@ export enum JobStatus {
   COMPLETED_WITH_ERRORS = 'COMPLETED_WITH_ERRORS',
 }
 
+export enum BulkUpdateMode {
+  // Only update products that already exist; an unknown SKU fails the row.
+  UPDATE = 'UPDATE',
+  // Update if the SKU exists, otherwise create it. Lets a file seed new products.
+  UPSERT = 'UPSERT',
+}
+
 export enum RowStatus {
   // Accepted by sync validation, published to Kafka, awaiting the consumer.
   PENDING = 'PENDING',
@@ -46,6 +53,9 @@ export interface BulkUpdateRowMessage {
   jobId: string;
   rowId: string;
   rowNumber: number;
+  // Carried per-message so the consumer is self-contained and doesn't have to
+  // load the job just to learn whether to upsert.
+  mode: BulkUpdateMode;
   sku: string;
   name: string;
   price: number;

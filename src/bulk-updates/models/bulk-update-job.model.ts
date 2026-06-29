@@ -8,7 +8,7 @@ import {
   Table,
 } from 'sequelize-typescript';
 
-import { JobStatus } from '../types/bulk-update.types';
+import { BulkUpdateMode, JobStatus } from '../types/bulk-update.types';
 import { BulkUpdateRow } from './bulk-update-row.model';
 
 @Table({ tableName: 'bulk_update_jobs', timestamps: true })
@@ -24,6 +24,15 @@ export class BulkUpdateJob extends Model {
     allowNull: false,
   })
   status: JobStatus;
+
+  // How this file was processed. Persisted so the job is self-describing after
+  // the fact ("did this run create products or only update them?").
+  @Default(BulkUpdateMode.UPDATE)
+  @Column({
+    type: DataType.ENUM(...Object.values(BulkUpdateMode)),
+    allowNull: false,
+  })
+  mode: BulkUpdateMode;
 
   // Denormalised counters. We keep them on the job row and refresh them after
   // every processed row so the status endpoint is a single cheap read rather
