@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   Logger,
@@ -27,6 +28,17 @@ import {
 // The columns we expect in the sheet, in no particular order — we read by
 // header name so the admin can reorder columns without breaking the import.
 const EXPECTED_COLUMNS = ['sku', 'name', 'price', 'quantity', 'unit'] as const;
+
+// The sheet has a single header row. We report 1-based row numbers that line up
+// with what the admin sees in Excel, so a data row's number is its 0-based array
+// index + this offset (1 for the header + 1 to make it 1-based).
+const HEADER_ROWS = 1;
+const FIRST_DATA_ROW = HEADER_ROWS + 1;
+
+// How many rows we insert / publish per round-trip. Bounds DB and Kafka-producer
+// load (and memory) so a 50k-row file doesn't become one giant INSERT or a
+// 50k-wide Promise.all — we stream through it in fixed-size chunks instead.
+const BATCH_SIZE = 500;
 
 interface ParsedRow {
   rowNumber: number;
@@ -62,9 +74,28 @@ export class BulkUpdatesService {
     file: Express.Multer.File,
     mode: BulkUpdateMode = BulkUpdateMode.UPDATE,
   ): Promise<BulkUpdateJob> {
+    const fileName = file.originalname;
+
+    // Reject a re-upload of the same file while a prior job for it is still
+    // in flight. Re-running a file that's mid-processing would double-apply its
+    // rows and race the two jobs against each other on the same SKUs. Once the
+    // earlier job reaches a terminal status, the same file may be uploaded again.
+    // NOTE: this check-then-create has a small race window under simultaneous
+    // uploads; a partial unique index on (fileName) WHERE status = 'PROCESSING'
+    // would close it at the DB level — deliberately omitted in this sample.
+    const inFlight = await this.jobModel.findOne({
+      where: { fileName, status: JobStatus.PROCESSING },
+    });
+    if (inFlight) {
+      throw new ConflictException(
+        `A job for "${fileName}" is already processing (jobId: ${inFlight.id})`,
+      );
+    }
+
     const parsedRows = this.parseWorkbook(file);
 
     const job = await this.jobModel.create({
+      fileName,
       status: JobStatus.PROCESSING,
       mode,
       totalRows: parsedRows.length,
@@ -72,56 +103,93 @@ export class BulkUpdatesService {
       failedRows: 0,
     });
 
-    const messages: BulkUpdateRowMessage[] = [];
+    // 1. Validate every row in memory first (cheap, no I/O) and split into
+    //    rejected rows and accepted rows. Doing the split up front lets us write
+    //    each group with batched bulk inserts instead of a row-at-a-time loop.
+    const invalidRows: Array<{
+      rowNumber: number;
+      sku: string | null;
+      error: string;
+    }> = [];
+    const validRows: Array<{ rowNumber: number; dto: BulkUpdateRowDto }> = [];
 
     for (const { rowNumber, raw } of parsedRows) {
       const dto = plainToInstance(BulkUpdateRowDto, raw);
       const errors = await validate(dto);
 
       if (errors.length > 0) {
-        // Invalid row: persist it as FAILED right away. It never reaches Kafka,
-        // so a typo in the spreadsheet costs us nothing downstream.
         const message = errors
           .flatMap((e) => Object.values(e.constraints ?? {}))
           .join('; ');
-
-        await this.rowModel.create({
-          jobId: job.id,
+        invalidRows.push({
           rowNumber,
           sku: typeof raw.sku === 'string' ? raw.sku : null,
-          status: RowStatus.FAILED,
           error: message || 'Row failed validation',
         });
-        continue;
+      } else {
+        validRows.push({ rowNumber, dto });
       }
-
-      const row = await this.rowModel.create({
-        jobId: job.id,
-        rowNumber,
-        sku: dto.sku,
-        status: RowStatus.PENDING,
-      });
-
-      messages.push({
-        jobId: job.id,
-        rowId: row.id,
-        rowNumber,
-        mode,
-        sku: dto.sku,
-        name: dto.name,
-        price: dto.price,
-        quantity: dto.quantity,
-        unit: dto.unit,
-      });
     }
 
-    await this.publishRows(messages);
+    // 2. Persist invalid rows as FAILED in batches. They never reach Kafka, so a
+    //    typo in the spreadsheet costs us nothing downstream.
+    for (const batch of this.chunk(invalidRows, BATCH_SIZE)) {
+      await this.rowModel.bulkCreate(
+        batch.map((r) => ({
+          jobId: job.id,
+          rowNumber: r.rowNumber,
+          sku: r.sku,
+          status: RowStatus.FAILED,
+          error: r.error,
+        })),
+      );
+    }
+
+    // 3. Persist valid rows as PENDING and publish them — one batch at a time.
+    //    We insert and emit per chunk (rather than building the whole message
+    //    list and firing one giant Promise.all) so DB and producer load stay
+    //    bounded regardless of file size. bulkCreate returns the rows in input
+    //    order with their generated ids, which we need on the Kafka message.
+    for (const batch of this.chunk(validRows, BATCH_SIZE)) {
+      const created = await this.rowModel.bulkCreate(
+        batch.map((r) => ({
+          jobId: job.id,
+          rowNumber: r.rowNumber,
+          sku: r.dto.sku,
+          status: RowStatus.PENDING,
+        })),
+      );
+
+      const messages: BulkUpdateRowMessage[] = created.map((row, i) => ({
+        jobId: job.id,
+        rowId: row.id,
+        rowNumber: batch[i].rowNumber,
+        mode,
+        sku: batch[i].dto.sku,
+        name: batch[i].dto.name,
+        price: batch[i].dto.price,
+        quantity: batch[i].dto.quantity,
+        unit: batch[i].dto.unit,
+      }));
+
+      await this.publishRows(messages);
+    }
 
     // Recompute up front: if every row failed validation there is nothing for the
     // consumer to do, so the job is already in its terminal state.
     await this.refreshJobStatus(job.id);
 
     return this.getJob(job.id);
+  }
+
+  // Split an array into fixed-size chunks. Small local helper so the batching
+  // intent reads clearly at the call sites above.
+  private chunk<T>(items: T[], size: number): T[][] {
+    const chunks: T[][] = [];
+    for (let i = 0; i < items.length; i += size) {
+      chunks.push(items.slice(i, i + size));
+    }
+    return chunks;
   }
 
   /**
@@ -160,10 +228,8 @@ export class BulkUpdatesService {
       );
     }
 
-    // rowNumber is +2: +1 to make it 1-based, +1 for the header row, so it lines
-    // up with what the admin sees in Excel.
     return rows.map((raw, index) => ({
-      rowNumber: index + 2,
+      rowNumber: index + FIRST_DATA_ROW,
       raw: this.normalizeKeys(raw),
     }));
   }

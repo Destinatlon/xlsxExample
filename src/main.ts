@@ -1,17 +1,16 @@
-// Load .env into process.env BEFORE any other import — AppModule reads
-// process.env at module-evaluation time, so this must run first.
-import 'dotenv/config';
-
 import { ValidationPipe } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { MicroserviceOptions, Transport } from '@nestjs/microservices';
 
 import { AppModule } from './app.module';
 
-const KAFKA_BROKERS = (process.env.KAFKA_BROKERS ?? 'localhost:9092').split(',');
-
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+
+  // ConfigModule (loaded in AppModule) has already validated env by this point.
+  const config = app.get(ConfigService);
+  const brokers = config.get<string[]>('kafka.brokers') as string[];
 
   app.useGlobalPipes(
     new ValidationPipe({ transform: true, whitelist: true }),
@@ -25,7 +24,7 @@ async function bootstrap() {
     options: {
       client: {
         clientId: 'bulk-update-consumer',
-        brokers: KAFKA_BROKERS,
+        brokers,
       },
       consumer: {
         groupId: 'bulk-update-consumer-group',
@@ -34,7 +33,7 @@ async function bootstrap() {
   });
 
   await app.startAllMicroservices();
-  await app.listen(parseInt(process.env.PORT ?? '3000', 10));
+  await app.listen(config.get<number>('port') as number);
 }
 
 bootstrap();

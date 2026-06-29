@@ -13,8 +13,8 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 
 import { BulkUpdatesService } from './bulk-updates.service';
+import { UploadQueryDto } from './dto/upload-query.dto';
 import { FileUploadExceptionFilter } from './filters/file-upload-exception.filter';
-import { BulkUpdateMode } from './types/bulk-update.types';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 
@@ -75,7 +75,8 @@ export class BulkUpdatesController {
   async upload(
     @UploadedFile() file: Express.Multer.File,
     // ?mode=upsert to also create unknown SKUs; defaults to update-only.
-    @Query('mode') modeParam?: string,
+    // Validated by the global ValidationPipe via UploadQueryDto.
+    @Query() query: UploadQueryDto,
   ) {
     // file type/size/count are already enforced by the interceptor above; here we
     // only need to guard the case where no file was sent at all.
@@ -83,8 +84,7 @@ export class BulkUpdatesController {
       throw new BadRequestException('No file uploaded under field "file"');
     }
 
-    const mode = this.parseMode(modeParam);
-    const job = await this.bulkUpdatesService.createJob(file, mode);
+    const job = await this.bulkUpdatesService.createJob(file, query.mode);
 
     // 202-style semantics: the rows are accepted and queued. We hand back the
     // jobId so the client can poll the status endpoint.
@@ -94,24 +94,6 @@ export class BulkUpdatesController {
       mode: job.mode,
       totalRows: job.totalRows,
     };
-  }
-
-  // Normalise the query param into the enum, rejecting anything unexpected so a
-  // typo (?mode=upsrt) fails loudly instead of silently defaulting.
-  private parseMode(raw?: string): BulkUpdateMode {
-    if (raw === undefined) {
-      return BulkUpdateMode.UPDATE;
-    }
-    const normalized = raw.toUpperCase();
-    if (
-      normalized !== BulkUpdateMode.UPDATE &&
-      normalized !== BulkUpdateMode.UPSERT
-    ) {
-      throw new BadRequestException(
-        `Invalid mode "${raw}"; expected "update" or "upsert"`,
-      );
-    }
-    return normalized as BulkUpdateMode;
   }
 
   @Get(':jobId')

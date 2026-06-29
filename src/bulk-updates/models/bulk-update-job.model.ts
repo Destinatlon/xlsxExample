@@ -18,6 +18,11 @@ export class BulkUpdateJob extends Model {
   @Column(DataType.UUID)
   id: string;
 
+  // Original upload filename. Used to reject a re-upload of the same file while
+  // a prior job for it is still in flight (see BulkUpdatesService.createJob).
+  @Column({ type: DataType.STRING, allowNull: false })
+  fileName: string;
+
   @Default(JobStatus.PROCESSING)
   @Column({
     type: DataType.ENUM(...Object.values(JobStatus)),

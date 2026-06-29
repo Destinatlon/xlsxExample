@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { ClientsModule, Transport } from '@nestjs/microservices';
 import { SequelizeModule } from '@nestjs/sequelize';
 
@@ -10,28 +11,31 @@ import { BulkUpdateJob } from './models/bulk-update-job.model';
 import { BulkUpdateRow } from './models/bulk-update-row.model';
 import { KAFKA_CLIENT } from './types/bulk-update.types';
 
-const KAFKA_BROKERS = (process.env.KAFKA_BROKERS ?? 'localhost:9092').split(',');
-
 @Module({
   imports: [
     SequelizeModule.forFeature([BulkUpdateJob, BulkUpdateRow]),
     ProductsModule,
     // The producer side. The consumer side is wired as a microservice in main.ts.
-    ClientsModule.register([
+    // registerAsync pulls brokers from the validated config rather than reading
+    // process.env at module-load time.
+    ClientsModule.registerAsync([
       {
         name: KAFKA_CLIENT,
-        transport: Transport.KAFKA,
-        options: {
-          client: {
-            clientId: 'bulk-update-producer',
-            brokers: KAFKA_BROKERS,
+        inject: [ConfigService],
+        useFactory: (config: ConfigService) => ({
+          transport: Transport.KAFKA,
+          options: {
+            client: {
+              clientId: 'bulk-update-producer',
+              brokers: config.get<string[]>('kafka.brokers') as string[],
+            },
+            producer: {
+              // Surface broker errors as failed emits instead of retrying forever
+              // inside the producer and hiding the problem from the request.
+              allowAutoTopicCreation: true,
+            },
           },
-          producer: {
-            // Surface broker errors as failed emits instead of retrying forever
-            // inside the producer and hiding the problem from the request.
-            allowAutoTopicCreation: true,
-          },
-        },
+        }),
       },
     ]),
   ],
