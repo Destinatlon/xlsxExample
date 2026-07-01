@@ -76,23 +76,32 @@ case-insensitive):
 
 ## How to run
 
+Prerequisites: **Docker** + Docker Compose (this is the only requirement for the
+one-command path below). For the no-Docker path you'll also need **Node.js 20+**
+and your own Postgres and Kafka.
+
 ```bash
 docker-compose up --build
 ```
 
 This starts `postgres`, `zookeeper`, `kafka`, and the `app`. The app waits for
 Postgres and Kafka to report **healthy** before booting, so a cold start doesn't
-crash-loop on connection-refused. Tables are auto-created on boot.
+crash-loop on connection-refused. Tables are auto-created on boot. No `.env` is
+needed for this path — Compose injects the container config.
 
-Then:
+Once it's up, the service listens on **http://localhost:3000** and interactive
+API docs (Swagger UI) are at **http://localhost:3000/docs**.
+
+Then (ready-made sample files ship in [`testdata/`](testdata/) —
+`products-valid.xlsx` is all-valid, `products-mixed.xlsx` has some bad rows):
 
 ```bash
 # Upload a file (update-only: unknown SKUs fail)
-curl -F "file=@products.xlsx" http://localhost:3000/products/bulk-update
+curl -F "file=@testdata/products-valid.xlsx" http://localhost:3000/products/bulk-update
 # → { "jobId": "…", "status": "PROCESSING", "mode": "UPDATE", "totalRows": 25 }
 
 # Upload in upsert mode (unknown SKUs are created instead of failing)
-curl -F "file=@products.xlsx" "http://localhost:3000/products/bulk-update?mode=upsert"
+curl -F "file=@testdata/products-valid.xlsx" "http://localhost:3000/products/bulk-update?mode=upsert"
 
 # Poll status
 curl http://localhost:3000/products/bulk-update/<jobId>
@@ -105,11 +114,18 @@ curl http://localhost:3000/products/bulk-update/<jobId>
 
 ### Local dev (without Docker)
 
+Needs Node.js 20+ and a Postgres and Kafka broker you can reach.
+
 ```bash
 npm install
-cp .env.example .env   # point at a local Postgres + Kafka
-npm run start:dev
+cp .env.example .env   # edit to point at your local Postgres + Kafka
+npm run start:dev      # watch mode; use `npm run start` for a one-off run
 ```
+
+All variables in `.env.example` (`PORT`, `DB_*`, `KAFKA_BROKERS`) are required —
+the app validates them at boot and fails fast with a clear message if any are
+missing or malformed. Tip: you can run just the infra from the compose file
+(`docker-compose up postgres kafka`) and point `.env` at `localhost`.
 
 ## Project layout
 
@@ -120,6 +136,8 @@ src/
     bulk-updates.service.ts      # parse, validate, create job, publish to Kafka
     bulk-updates.consumer.ts     # thin Kafka consumer: idempotency + orchestration
     dto/bulk-update-row.dto.ts   # class-validator row contract
+    dto/upload-query.dto.ts      # ?mode= query-param contract
+    dto/job-response.dto.ts      # Swagger response shapes
     types/bulk-update.types.ts   # enums + Kafka message contract
     models/                      # BulkUpdateJob, BulkUpdateRow (sequelize-typescript)
   products/

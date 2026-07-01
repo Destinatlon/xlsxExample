@@ -11,8 +11,23 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import {
+  ApiBadRequestResponse,
+  ApiBody,
+  ApiConsumes,
+  ApiCreatedResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+} from '@nestjs/swagger';
 
 import { BulkUpdatesService } from './bulk-updates.service';
+import {
+  JobStatusResponseDto,
+  UploadResponseDto,
+} from './dto/job-response.dto';
 import { UploadQueryDto } from './dto/upload-query.dto';
 import { FileUploadExceptionFilter } from './filters/file-upload-exception.filter';
 
@@ -50,6 +65,7 @@ const xlsxFileFilter = (
   );
 };
 
+@ApiTags('products/bulk-update')
 @Controller('products/bulk-update')
 export class BulkUpdatesController {
   // The controller is intentionally thin: it deals only with HTTP concerns —
@@ -59,6 +75,36 @@ export class BulkUpdatesController {
   constructor(private readonly bulkUpdatesService: BulkUpdatesService) {}
 
   @Post()
+  @ApiOperation({
+    summary: 'Upload an XLSX file to bulk-update products',
+    description:
+      'Parses and validates every row synchronously, then queues valid rows for ' +
+      'async processing. Returns a jobId to poll. Use ?mode=upsert to create ' +
+      'unknown SKUs instead of failing them.',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    required: true,
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: {
+        file: {
+          type: 'string',
+          format: 'binary',
+          description: 'The .xlsx file (max 10 MB, exactly one file).',
+        },
+      },
+    },
+  })
+  @ApiCreatedResponse({
+    description: 'File accepted; rows queued for processing.',
+    type: UploadResponseDto,
+  })
+  @ApiBadRequestResponse({
+    description:
+      'No file, wrong file type/size, too many files, an invalid mode, or an empty/unparseable sheet.',
+  })
   // Translates multer's limit errors (too many files, too large) into clear
   // messages; leaves our own validation errors untouched.
   @UseFilters(FileUploadExceptionFilter)
@@ -97,6 +143,17 @@ export class BulkUpdatesController {
   }
 
   @Get(':jobId')
+  @ApiOperation({
+    summary: 'Get the status and progress of a bulk-update job',
+  })
+  @ApiParam({
+    name: 'jobId',
+    format: 'uuid',
+    description: 'The jobId returned by the upload endpoint.',
+  })
+  @ApiOkResponse({ type: JobStatusResponseDto })
+  @ApiBadRequestResponse({ description: 'jobId is not a valid UUID.' })
+  @ApiNotFoundResponse({ description: 'No job exists with that id.' })
   async getStatus(@Param('jobId', new ParseUUIDPipe()) jobId: string) {
     const job = await this.bulkUpdatesService.getJob(jobId);
     return {

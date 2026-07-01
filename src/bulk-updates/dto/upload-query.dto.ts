@@ -1,3 +1,4 @@
+import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import { IsEnum } from 'class-validator';
 
@@ -13,6 +14,12 @@ import { BulkUpdateMode } from '../types/bulk-update.types';
  * clear 400.
  */
 export class UploadQueryDto {
+  @ApiPropertyOptional({
+    enum: BulkUpdateMode,
+    default: BulkUpdateMode.UPDATE,
+    description:
+      'update (default): unknown SKUs fail. upsert: unknown SKUs are created. Case-insensitive.',
+  })
   @Transform(({ value }) =>
     value === undefined ? BulkUpdateMode.UPDATE : String(value).toUpperCase(),
   )
