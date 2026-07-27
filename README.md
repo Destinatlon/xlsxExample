@@ -1,4 +1,4 @@
-# Product Bulk Update via XLSX
+# Product Bulk Update via XLSX update
 
 A compact NestJS service that lets an admin bulk-update products by uploading an
 XLSX file. It demonstrates a pattern I reach for whenever a single request kicks
@@ -33,29 +33,26 @@ and make the worker idempotent.**
    cheap, so they happen inside the request. A row with a blank price or a
    non-numeric quantity is marked `FAILED` on the spot — it never makes a
    pointless round-trip through Kafka just to be rejected.
-
 2. **Async processing for the expensive part.** The actual product writes are
    I/O-bound and a file can have thousands of rows. We publish one Kafka message
    per valid row and return the `jobId` immediately, so the HTTP request stays
    fast and the work is processed by a consumer that can scale and fail
    independently of the web tier. (A synchronous loop would tie up the request,
    couple throughput to the HTTP timeout, and lose all progress on a crash.)
-
 3. **Row-level resilience.** Every row is its own unit of work — its own DB
    record and its own Kafka message. One bad row (missing SKU, DB error) is
    caught, recorded against that row with a human-readable reason, and the rest
    of the file proceeds untouched.
-
 4. **Idempotent consumer.** Kafka is at-least-once: after a rebalance or a crash
    between the DB write and the offset commit, the same row can be redelivered.
    The consumer first checks the row's status and skips anything already
    `SUCCESS`/`FAILED`, so a redelivery can't re-apply a stale write or double a
    count. The job's aggregate counts are *recomputed* from the rows table rather
    than incremented, which is idempotent for the same reason.
-
 5. **Product write in a transaction.** `ProductsService.applyBySku` wraps the
    lookup + write in `sequelize.transaction(...)` with a row lock. Behaviour on
    an unknown SKU depends on the per-upload **mode**:
+
    - `update` (default): throws `NotFoundException`, which the consumer records
      as a per-row `FAILED` — this run only touches products that already exist.
    - `upsert`: creates the product instead, so a file can seed new SKUs.
@@ -69,10 +66,10 @@ and make the worker idempotent.**
 First sheet, with a header row. Columns are matched by name (order-independent,
 case-insensitive):
 
-| sku      | name        | price | quantity | unit |
-|----------|-------------|-------|----------|------|
-| SKU-001  | Widget      | 9.99  | 100      | pcs  |
-| SKU-002  | Gadget      | 19.50 | 40       | pcs  |
+| sku     | name   | price | quantity | unit |
+| ------- | ------ | ----- | -------- | ---- |
+| SKU-001 | Widget | 9.99  | 100      | pcs  |
+| SKU-002 | Gadget | 19.50 | 40       | pcs  |
 
 ## How to run
 
